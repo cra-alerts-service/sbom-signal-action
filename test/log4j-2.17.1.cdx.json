@@ -1,0 +1,9 @@
+{
+  "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+  "metadata": { "component": { "bom-ref": "app", "type": "application", "name": "log4j-demo-app" } },
+  "components": [
+    { "bom-ref": "core", "type": "library", "name": "log4j-core", "version": "2.17.1", "purl": "pkg:maven/org.apache.logging.log4j/log4j-core@2.17.1" },
+    { "bom-ref": "api",  "type": "library", "name": "log4j-api",  "version": "2.17.1", "purl": "pkg:maven/org.apache.logging.log4j/log4j-api@2.17.1" }
+  ],
+  "dependencies": [ { "ref": "app", "dependsOn": ["core"] }, { "ref": "core", "dependsOn": ["api"] } ]
+}

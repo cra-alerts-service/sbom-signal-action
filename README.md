@@ -1,0 +1,70 @@
+# SBOM Signal: exploited vulnerability check
+
+A GitHub Action that checks the components of your software against the lists of **actively exploited vulnerabilities**: the CISA Known Exploited Vulnerabilities catalog (KEV) and the exploited list of the EU Vulnerability Database (ENISA EUVD).
+
+Under the EU Cyber Resilience Act (Article 14), an actively exploited vulnerability in a product with digital elements starts a reporting duty: an early warning within 24 hours of becoming aware of it, a notification within 72 hours and a final report later. A general vulnerability scanner shows hundreds of findings; this check shows only the few that start that clock.
+
+## Usage
+
+```yaml
+name: Exploited vulnerability check
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cra-alerts-service/sbom-signal-action@v1
+        with:
+          fail-on-exploited: true
+```
+
+Without an `sbom` input, the action generates a CycloneDX SBOM of the repository with [Syft](https://github.com/anchore/sbom-action). To check an SBOM you already build:
+
+```yaml
+      - uses: cra-alerts-service/sbom-signal-action@v1
+        with:
+          sbom: build/sbom.cdx.json
+```
+
+The result appears in the job summary: each actively exploited CVE, the components and versions it affects, and the versions that fix it.
+
+## Inputs
+
+| Input | Default | Description |
+|---|---|---|
+| `sbom` | | Path to a CycloneDX or SPDX JSON SBOM. Empty: generate one with Syft. |
+| `path` | `.` | Directory to scan when the SBOM is generated. |
+| `fail-on-exploited` | `false` | Fail the job when an actively exploited vulnerability is found. |
+| `upload-key` | | Optional SBOM Signal upload key (use a secret). Sends the SBOM for continuous monitoring of the release. |
+| `version` | tag name | Release version sent with the upload. |
+| `support-until` | | End of support for the release (YYYY-MM-DD), sent with the upload. |
+
+## Outputs
+
+| Output | Description |
+|---|---|
+| `exploited-count` | Number of actively exploited vulnerabilities found. |
+| `exploited-cves` | Their CVE ids, comma-separated. |
+| `sbom-file` | Path of the SBOM that was checked. |
+
+## What is checked
+
+Components with an exact version from npm, PyPI, Maven (and Gradle), Go, Cargo, NuGet, RubyGems and Composer. Vulnerabilities are looked up in [OSV.dev](https://osv.dev) and matched against the KEV and EUVD lists, which [SBOM Signal](https://sbomsignal.com) refreshes every 4 hours. C and C++ code without package metadata is not covered.
+
+## Data
+
+Without `upload-key`, the SBOM never leaves the runner. Only package names and versions (as package URLs) are sent to OSV.dev, and the exploited list is downloaded from SBOM Signal. With `upload-key`, the SBOM is also sent to SBOM Signal, as described in its [privacy notice](https://sbomsignal.com/privacy/).
+
+## Checking every release you still support
+
+A clean build today says nothing about next month: a vulnerability can be added to the exploited lists long after a release ships. [SBOM Signal](https://sbomsignal.com) keeps the SBOM of each supported release, checks them every 4 hours, sends an alert with the 24 and 72 hour deadlines when one matches, and drafts the reports. You can also try the [free check in your browser](https://sbomsignal.com/tools/sbom-exploited-check/).
+
+## License
+
+MIT
