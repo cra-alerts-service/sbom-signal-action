@@ -308,7 +308,11 @@ async function main() {
 `);
   summary(`Checked **${comps.length}** components of \`${path}\` against the CISA KEV and ENISA EUVD lists of actively exploited vulnerabilities (matched through OSV.dev).
 `);
-  if (!n) summary(`No component is on those lists today. A clean result is normal; the lists change every few days.
+  if (!comps.length) {
+    summary(`**Nothing was checked:** the SBOM has no components with a package URL and an exact version from the ecosystems this check covers. If the SBOM was generated, check that the \`path\` input points at your project and its lock files.
+`);
+    console.log("::warning::No checkable components in the SBOM.");
+  } else if (!n) summary(`No component is on those lists today. A clean result is normal; the lists change every few days.
 `);
   for (const [cve, h] of hits) {
     const src = h.ex.sources.map((s) => s === "cisa_kev" ? "CISA KEV" : s === "enisa_euvd" ? "ENISA EUVD" : s).join(", ");
