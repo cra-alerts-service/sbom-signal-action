@@ -36,3 +36,12 @@ jobs:
         run: |
           echo "SBOM ${{ steps.check.outputs.sbom-file }}, found: ${{ steps.check.outputs.exploited-cves }}"
           [[ ",${{ steps.check.outputs.exploited-cves }}," == *",CVE-2021-44228,"* ]]
+  published:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - id: check
+        uses: cra-alerts-service/sbom-signal-action@v1
+        with:
+          sbom: test/log4j-2.14.1.cdx.json
+      - run: '[[ "${{ steps.check.outputs.exploited-count }}" -ge 1 ]]'
