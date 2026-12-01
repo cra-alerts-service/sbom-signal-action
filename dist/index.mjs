@@ -1,6 +1,7 @@
 // Built from https://sbomsignal.com sources by scripts/build-action.mjs. Do not edit.
 // action/src/main.ts
-import { readFileSync, appendFileSync } from "node:fs";
+import { readFileSync, appendFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 // supabase/functions/_shared/sbom.ts
 var SUPPORTED_TYPES = /* @__PURE__ */ new Set([
@@ -250,14 +251,23 @@ function fixedVersions(osv, ecosystemPurlType, name, version) {
 var SUPABASE_URL = "https://jkinmuggshmnsuwahnfj.supabase.co";
 var KEY = "sb_publishable_faDcjO2FIcTmppNzVylyAA_JWMWEQ8m";
 var env = (k) => (process.env[k] ?? "").trim();
+var onGitHub = env("GITHUB_ACTIONS") === "true";
+var onAzure = env("TF_BUILD") !== "";
 var out = (k, v) => {
   if (env("GITHUB_OUTPUT")) appendFileSync(env("GITHUB_OUTPUT"), `${k}=${v}
 `);
+  if (env("DOTENV_PATH") && v) appendFileSync(env("DOTENV_PATH"), `SBOM_SIGNAL_${k.toUpperCase().replace(/-/g, "_")}=${v}
+`);
+  if (onAzure) console.log(`##vso[task.setvariable variable=${k.replace(/-(\w)/g, (_, c) => c.toUpperCase())};isOutput=true]${v}`);
 };
 var summary = (s) => {
   if (env("GITHUB_STEP_SUMMARY")) appendFileSync(env("GITHUB_STEP_SUMMARY"), s + "\n");
   else console.log(s);
+  if (env("SUMMARY_PATH")) appendFileSync(env("SUMMARY_PATH"), s + "\n");
 };
+var issue = (level, msg) => console.log(
+  onGitHub ? `::${level}::${msg}` : onAzure ? `##vso[task.logissue type=${level}]${msg}` : `${level.toUpperCase()}: ${msg}`
+);
 async function exploitedCatalog() {
   const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/exploited_catalog`, { method: "POST", headers: { apikey: KEY, "Content-Type": "application/json" }, body: "{}" });
   if (!r.ok) throw new Error(`exploited list: HTTP ${r.status}`);
@@ -284,6 +294,7 @@ function badgeMarkdown(e = env) {
 async function main() {
   const path = env("SBOM_PATH");
   const failOn = env("FAIL_ON_EXPLOITED") === "true";
+  for (const f of [env("SUMMARY_PATH"), env("DOTENV_PATH")]) if (f) writeFileSync(f, "");
   const parsed = parseSbom(JSON.parse(readFileSync(path, "utf8")));
   const comps = parsed.components;
   console.log(`SBOM ${path}: ${parsed.format}, ${comps.length} components checked, ${Object.values(parsed.skipped).reduce((a, b) => a + b, 0)} skipped`);
@@ -318,9 +329,9 @@ async function main() {
   summary(`Checked **${comps.length}** components of \`${path}\` against the CISA KEV and ENISA EUVD lists of actively exploited vulnerabilities (matched through OSV.dev).
 `);
   if (!comps.length) {
-    summary(`**Nothing was checked:** the SBOM has no components with a package URL and an exact version from the ecosystems this check covers. If the SBOM was generated, check that the \`path\` input points at your project and its lock files.
+    summary(`**Nothing was checked:** the SBOM has no components with a package URL and an exact version from the ecosystems this check covers. If the SBOM was generated, check that ${onGitHub ? "the `path` input" : "the scan path"} points at your project and its lock files.
 `);
-    console.log("::warning::No checkable components in the SBOM.");
+    issue("warning", "No checkable components in the SBOM.");
   } else if (!n) summary(`No component is on those lists today. A clean result is normal; the lists change every few days.
 `);
   for (const [cve, h] of hits) {
@@ -349,13 +360,14 @@ A badge with the live result of this workflow (GitHub's own status image):
 ${badge}
 \`\`\`
 </details>`);
+  if (onAzure && env("SUMMARY_PATH")) console.log(`##vso[task.uploadsummary]${resolve(env("SUMMARY_PATH"))}`);
   console.log(n ? `${n} actively exploited: ${[...hits.keys()].join(", ")}` : "No actively exploited vulnerabilities found.");
   if (n && failOn) {
-    console.log("::error::Actively exploited vulnerabilities found (fail-on-exploited is true).");
+    issue("error", "Actively exploited vulnerabilities found (fail-on-exploited is true).");
     process.exit(1);
   }
 }
 main().catch((e) => {
-  console.log(`::error::SBOM Signal check failed: ${e.message}`);
+  issue("error", `SBOM Signal check failed: ${e.message}`);
   process.exit(2);
 });
