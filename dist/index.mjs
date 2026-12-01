@@ -272,6 +272,15 @@ async function vuln(id) {
   }
   return null;
 }
+function badgeMarkdown(e = env) {
+  const repo = e("GITHUB_REPOSITORY");
+  const file = /\/\.github\/workflows\/([^@/]+)@/.exec(e("GITHUB_WORKFLOW_REF"))?.[1];
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !file) return "";
+  const ref = e("GITHUB_REF");
+  const branch = ref.startsWith("refs/heads/") ? `?branch=${encodeURIComponent(ref.slice(11))}` : "";
+  const server = e("GITHUB_SERVER_URL") || "https://github.com";
+  return `[![Actively exploited vulnerabilities: checked](${server}/${repo}/actions/workflows/${encodeURIComponent(file)}/badge.svg${branch})](https://sbomsignal.com/badge/?repo=${repo})`;
+}
 async function main() {
   const path = env("SBOM_PATH");
   const failOn = env("FAIL_ON_EXPLOITED") === "true";
@@ -329,7 +338,17 @@ ${h.rows.join("\n")}
   const skipped = Object.values(parsed.skipped).reduce((a, b) => a + b, 0);
   if (skipped) summary(`${skipped} components were not checked: no exact version, or an ecosystem this check does not cover yet (it covers npm, PyPI, Maven, Go, Cargo, NuGet, RubyGems and Composer).
 `);
-  summary(`<sub>${known.size} known vulnerabilities in these components in total; this check reports only the actively exploited ones.</sub>`);
+  summary(`<sub>${known.size} known vulnerabilities in these components in total; this check reports only the actively exploited ones.</sub>
+`);
+  const badge = badgeMarkdown();
+  if (badge) summary(`<details><summary>Show this check on your README</summary>
+
+A badge with the live result of this workflow (GitHub's own status image):
+
+\`\`\`markdown
+${badge}
+\`\`\`
+</details>`);
   console.log(n ? `${n} actively exploited: ${[...hits.keys()].join(", ")}` : "No actively exploited vulnerabilities found.");
   if (n && failOn) {
     console.log("::error::Actively exploited vulnerabilities found (fail-on-exploited is true).");

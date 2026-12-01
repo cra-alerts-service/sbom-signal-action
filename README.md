@@ -34,6 +34,18 @@ Without an `sbom` input, the action generates a CycloneDX SBOM of the repository
 
 The result appears in the job summary: each actively exploited CVE, the components and versions it affects, and the versions that fix it.
 
+## Badge
+
+Show the result on your README. The job summary of each run gives the badge for your repository, ready to paste; it is GitHub's own status image of the workflow:
+
+```markdown
+[![Actively exploited vulnerabilities: checked](https://github.com/OWNER/REPO/actions/workflows/exploited.yml/badge.svg?branch=main)](https://sbomsignal.com/badge/?repo=OWNER/REPO)
+```
+
+The link explains to your visitors what the check covers: [sbomsignal.com/badge](https://sbomsignal.com/badge/).
+
+## Example
+
 See it at work in the [example repository](https://github.com/cra-alerts-service/sbom-signal-action-example/actions): the first run fails on Log4Shell, the run after the log4j update passes.
 
 ## Inputs
