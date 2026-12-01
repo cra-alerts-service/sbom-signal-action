@@ -34,6 +34,8 @@ Without an `sbom` input, the action generates a CycloneDX SBOM of the repository
 
 The result appears in the job summary: each actively exploited CVE, the components and versions it affects, and the versions that fix it.
 
+See it at work in the [example repository](https://github.com/cra-alerts-service/sbom-signal-action-example/actions): the first run fails on Log4Shell, the run after the log4j update passes.
+
 ## Inputs
 
 | Input | Default | Description |
