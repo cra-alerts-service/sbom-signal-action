@@ -18,6 +18,10 @@ inputs:
     description: 'Fail the job when a component has an actively exploited vulnerability.'
     required: false
     default: 'false'
+  fail-on-cpe-match:
+    description: 'Also fail the job on a possible match by CPE (components with only a CPE identifier, such as firmware built with Yocto or Buildroot). These matches are approximate, so the default is false: they are listed in the summary only.'
+    required: false
+    default: 'false'
   upload-key:
     description: 'Optional. Your SBOM Signal upload key (store it as a secret). When set, the SBOM is also sent to SBOM Signal for continuous monitoring of this release.'
     required: false
@@ -38,6 +42,12 @@ outputs:
   exploited-cves:
     description: 'Comma-separated CVE ids of the actively exploited vulnerabilities found.'
     value: ${{ steps.check.outputs.exploited-cves }}
+  cpe-match-count:
+    description: 'Number of possible matches by CPE (actively exploited vulnerabilities named for a component with only a CPE identifier; check whether your build patched them).'
+    value: ${{ steps.check.outputs.cpe-match-count }}
+  cpe-match-cves:
+    description: 'Comma-separated CVE ids of the possible matches by CPE.'
+    value: ${{ steps.check.outputs.cpe-match-cves }}
   sbom-file:
     description: 'Path of the SBOM that was checked.'
     value: ${{ steps.file.outputs.sbom }}
@@ -69,6 +79,7 @@ runs:
       env:
         SBOM_PATH: ${{ steps.file.outputs.sbom }}
         FAIL_ON_EXPLOITED: ${{ inputs.fail-on-exploited }}
+        FAIL_ON_CPE_MATCH: ${{ inputs.fail-on-cpe-match }}
       run: node "$GITHUB_ACTION_PATH/dist/index.mjs"
 
     - name: Send the SBOM to SBOM Signal

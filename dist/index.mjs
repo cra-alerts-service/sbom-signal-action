@@ -261,6 +261,7 @@ function compareRpm(a, b) {
 }
 
 // supabase/functions/_shared/sbom.ts
+var OS_PURL_TYPES = /* @__PURE__ */ new Set(["deb", "rpm", "apk", "alpm", "ebuild", "qpkg", "opkg"]);
 var SUPPORTED_TYPES = /* @__PURE__ */ new Set([
   "npm",
   "pypi",
@@ -295,10 +296,7 @@ function distroComponent(ctx, rawPurl, direct) {
   const q = distroQuery(rawPurl, ctx.osRelease);
   const p = purlParts(rawPurl);
   if (!q || !p) return null;
-  if ("skip" in q) {
-    bump(ctx.skipped, q.skip);
-    return null;
-  }
+  if ("skip" in q) return q.skip;
   const enc = encodeURIComponent;
   const quals = [
     ["distro", q.distro],
@@ -311,30 +309,40 @@ function distroComponent(ctx, rawPurl, direct) {
   return { purl, ecosystem: p.type, name: p.name, version, direct };
 }
 function addComponent(ctx, rawPurl, direct) {
-  const { out: out2, skipped } = ctx;
-  if (typeof rawPurl !== "string" || !rawPurl) {
-    bump(skipped, "no purl");
-    return;
-  }
+  const { out: out2 } = ctx;
+  if (typeof rawPurl !== "string" || !rawPurl) return "no purl";
   const n = normalisePurl(rawPurl);
-  if (!n) {
-    bump(skipped, "no version in purl");
-    return;
-  }
+  if (!n) return "no version in purl";
   let c;
   if (ctx.distro && DISTRO_TYPES.has(n.type)) {
     c = distroComponent(ctx, rawPurl, direct);
-    if (!c) return;
+    if (!c || typeof c === "string") return c;
   } else if (!SUPPORTED_TYPES.has(n.type)) {
-    bump(skipped, `type ${n.type} not covered yet`);
-    return;
+    return `type ${n.type} not covered yet`;
   } else c = { purl: n.purl, ecosystem: n.type, name: n.name, version: n.version, direct };
   const prev = out2.get(c.purl);
   if (prev) {
     if (direct === true) prev.direct = true;
-    return;
+    return null;
   }
   out2.set(c.purl, c);
+  return null;
+}
+function addOrSkip(ctx, rawPurl, direct, cpes, name, version) {
+  const reason = addComponent(ctx, rawPurl, direct);
+  if (reason === null) return;
+  if (ctx.cpe) {
+    const type = typeof rawPurl === "string" && rawPurl.startsWith("pkg:") ? rawPurl.slice(4).split("/")[0].toLowerCase() : "";
+    const list = [...new Set(cpes.filter((x) => typeof x === "string" && /^cpe:(2\.3:|\/)/i.test(x.trim())).map((x) => x.trim()))];
+    if (list.length && !OS_PURL_TYPES.has(type)) {
+      const v = typeof version === "string" && version.trim() !== "NOASSERTION" ? version.trim() : "";
+      const n = typeof name === "string" && name.trim() ? name.trim() : list[0];
+      const key = `${n}@${v}|${list.join(" ")}`;
+      if (!ctx.cpe.has(key)) ctx.cpe.set(key, { name: n, version: v, cpes: list, purl: typeof rawPurl === "string" && rawPurl ? rawPurl : null });
+      return;
+    }
+  }
+  bump(ctx.skipped, reason);
 }
 function osRelease(list) {
   const found = /* @__PURE__ */ new Set();
@@ -359,7 +367,7 @@ function parseCycloneDx(doc, opts) {
     }
   };
   if (opts.distro) findOs([doc?.metadata?.component, ...Array.isArray(doc?.components) ? doc.components : []]);
-  const ctx = { out: out2, skipped, distro: !!opts.distro, osRelease: opts.distro ? osRelease(oses) : null };
+  const ctx = { out: out2, skipped, distro: !!opts.distro, osRelease: opts.distro ? osRelease(oses) : null, cpe: opts.cpe ? /* @__PURE__ */ new Map() : null };
   const rootRef = doc?.metadata?.component?.["bom-ref"];
   const directRefs = /* @__PURE__ */ new Set();
   let haveDependencyGraph = false;
@@ -374,18 +382,18 @@ function parseCycloneDx(doc, opts) {
   const walk = (list) => {
     for (const c of list ?? []) {
       const direct = haveDependencyGraph ? directRefs.has(c?.["bom-ref"]) : null;
-      addComponent(ctx, c?.purl, direct);
+      addOrSkip(ctx, c?.purl, direct, [c?.cpe], c?.name, c?.version);
       if (Array.isArray(c?.components)) walk(c.components);
     }
   };
   walk(doc.components);
-  return { format: "cyclonedx", rootName: doc?.metadata?.component?.name ?? null, components: [...out2.values()], skipped };
+  return { format: "cyclonedx", rootName: doc?.metadata?.component?.name ?? null, components: [...out2.values()], skipped, ...ctx.cpe ? { cpeComponents: [...ctx.cpe.values()] } : {} };
 }
 function parseSpdx(doc, opts) {
   const out2 = /* @__PURE__ */ new Map();
   const skipped = {};
   const oses = (Array.isArray(doc.packages) ? doc.packages : []).filter((p) => p?.primaryPackagePurpose === "OPERATING-SYSTEM").map((p) => ({ id: p.name, version: p.versionInfo }));
-  const ctx = { out: out2, skipped, distro: !!opts.distro, osRelease: opts.distro ? osRelease(oses) : null };
+  const ctx = { out: out2, skipped, distro: !!opts.distro, osRelease: opts.distro ? osRelease(oses) : null, cpe: opts.cpe ? /* @__PURE__ */ new Map() : null };
   const rels = Array.isArray(doc.relationships) ? doc.relationships : [];
   const describes = /* @__PURE__ */ new Set([
     ...Array.isArray(doc.documentDescribes) ? doc.documentDescribes : [],
@@ -403,14 +411,19 @@ function parseSpdx(doc, opts) {
       rootName = p?.name ?? rootName;
       continue;
     }
-    const purls = (p?.externalRefs ?? []).filter((r) => r?.referenceType === "purl").map((r) => r.referenceLocator);
-    if (purls.length === 0) {
-      bump(skipped, "no purl");
-      continue;
-    }
-    addComponent(ctx, purls[0], directIds.size > 0 && rels.some((r) => r?.relationshipType === "DEPENDS_ON") ? directIds.has(p.SPDXID) : null);
+    const refs = Array.isArray(p?.externalRefs) ? p.externalRefs : [];
+    const purls = refs.filter((r) => r?.referenceType === "purl").map((r) => r.referenceLocator);
+    const cpes = refs.filter((r) => typeof r?.referenceType === "string" && /(^|\/)cpe2[23]Type$/.test(r.referenceType)).map((r) => r.referenceLocator);
+    addOrSkip(
+      ctx,
+      purls[0],
+      directIds.size > 0 && rels.some((r) => r?.relationshipType === "DEPENDS_ON") ? directIds.has(p.SPDXID) : null,
+      cpes,
+      p?.name,
+      p?.versionInfo
+    );
   }
-  return { format: "spdx", rootName, components: [...out2.values()], skipped };
+  return { format: "spdx", rootName, components: [...out2.values()], skipped, ...ctx.cpe ? { cpeComponents: [...ctx.cpe.values()] } : {} };
 }
 function parseSbom(doc, opts = {}) {
   if (doc && doc.bomFormat === "CycloneDX") return parseCycloneDx(doc, opts);
@@ -585,9 +598,168 @@ function fixedVersions(osv, ecosystemPurlType, name, version, purl) {
   return all;
 }
 
+// supabase/functions/_shared/cpe.ts
+var NVD_NOTICE = "This product uses the NVD API but is not endorsed or certified by the NVD.";
+var nvdUrl = (cve) => `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(cve)}`;
+function splitFs(s) {
+  const out2 = [];
+  let cur = "";
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\" && i + 1 < s.length) {
+      cur += ch + s[i + 1];
+      i++;
+      continue;
+    }
+    if (ch === ":") {
+      out2.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  out2.push(cur);
+  return out2;
+}
+function fsValue(raw) {
+  if (raw === void 0 || raw === "" || raw === "*") return "*";
+  if (raw === "-") return "-";
+  return raw.replace(/\\(.)/g, "$1").toLowerCase();
+}
+function uriValue(raw) {
+  if (raw === void 0 || raw === "") return "*";
+  if (raw === "-") return "-";
+  try {
+    return decodeURIComponent(raw).toLowerCase();
+  } catch {
+    return raw.toLowerCase();
+  }
+}
+function parseCpe(s) {
+  if (typeof s !== "string") return null;
+  const t = s.trim();
+  if (/^cpe:2\.3:/i.test(t)) {
+    const f = splitFs(t.slice(8));
+    if (f.length < 3) return null;
+    const c = { part: fsValue(f[0]), vendor: fsValue(f[1]), product: fsValue(f[2]), version: fsValue(f[3]), update: fsValue(f[4]) };
+    return ["a", "o", "h", "*"].includes(c.part) ? c : null;
+  }
+  if (/^cpe:\//i.test(t)) {
+    const f = t.slice(5).split(":");
+    const c = { part: uriValue(f[0]), vendor: uriValue(f[1]), product: uriValue(f[2]), version: uriValue(f[3]), update: uriValue(f[4]) };
+    return ["a", "o", "h", "*"].includes(c.part) ? c : null;
+  }
+  return null;
+}
+var PRE = { dev: 0, snapshot: 0, alpha: 1, beta: 2, pre: 3, preview: 3, rc: 4, cr: 4 };
+function tokens(v) {
+  const s = v.trim().toLowerCase().replace(/^\d+:(?=\d)/, "").replace(/^v(?=\d)/, "");
+  const out2 = [];
+  for (const m of s.matchAll(/\d+|[a-z]+/g)) out2.push(/\d/.test(m[0][0]) ? BigInt(m[0]) : m[0] === "patch" ? "p" : m[0]);
+  return out2;
+}
+function preRank(t, i) {
+  const x = t[i];
+  if (typeof x !== "string") return null;
+  if (x in PRE) return PRE[x];
+  if ((x === "a" || x === "b") && typeof t[i + 1] === "bigint") return x === "a" ? 1 : 2;
+  return null;
+}
+function tail(t, i) {
+  if (preRank(t, i) !== null) return -1;
+  for (let j = i; j < t.length; j++) if (t[j] !== 0n) return 1;
+  return 0;
+}
+function compareVersion(a, b) {
+  const A = tokens(a), B = tokens(b);
+  for (let i = 0; ; i++) {
+    const x = A[i], y = B[i];
+    if (x === void 0 && y === void 0) return 0;
+    if (x === void 0) return -tail(B, i) || 0;
+    if (y === void 0) return tail(A, i);
+    if (typeof x === "bigint" && typeof y === "bigint") {
+      if (x !== y) return x < y ? -1 : 1;
+      continue;
+    }
+    const px = preRank(A, i), py = preRank(B, i);
+    if (typeof x === "string" && typeof y === "string") {
+      if (px !== null && py !== null) {
+        if (px !== py) return px < py ? -1 : 1;
+        continue;
+      }
+      if (px !== null) return -1;
+      if (py !== null) return 1;
+      if (x !== y) return x < y ? -1 : 1;
+      continue;
+    }
+    return typeof x === "string" ? -1 : 1;
+  }
+}
+function rangeText(e) {
+  if (e === "*") return "*";
+  if (Array.isArray(e)) return `= ${e[0]}${e[1] && e[1] !== "-" ? ` ${e[1]}` : ""}`;
+  return [e.si && `>= ${e.si}`, e.se && `> ${e.se}`, e.ei && `<= ${e.ei}`, e.ee && `< ${e.ee}`].filter(Boolean).join(", ");
+}
+function indexCpeData(d, only) {
+  const idx = /* @__PURE__ */ new Map();
+  for (const [cve, products] of Object.entries(d?.cves ?? {})) {
+    if (only && !only(cve)) continue;
+    for (const [key, entries] of Object.entries(products)) {
+      const [part, vendor, ...rest] = key.split(":");
+      const product = rest.join(":");
+      const list = idx.get(product) ?? [];
+      list.push({ cve, part, vendor, product, entries });
+      idx.set(product, list);
+    }
+  }
+  return idx;
+}
+var withUpdate = (version, update) => update && update !== "*" && update !== "-" ? `${version}${update}` : version;
+function entryMatches(version, e) {
+  if (e === "*") return true;
+  if (Array.isArray(e)) return compareVersion(version, withUpdate(e[0], e[1] ?? "*")) === 0;
+  if (e.si && compareVersion(version, e.si) < 0) return false;
+  if (e.se && compareVersion(version, e.se) <= 0) return false;
+  if (e.ei && compareVersion(version, e.ei) > 0) return false;
+  if (e.ee && compareVersion(version, e.ee) >= 0) return false;
+  return true;
+}
+function matchCpe(idx, cpe, componentVersion) {
+  const c = typeof cpe === "string" ? parseCpe(cpe) : cpe;
+  if (!c || c.product === "*" || c.product === "-") return [];
+  const raw = c.version !== "*" && c.version !== "-" ? c.version : (componentVersion ?? "").trim();
+  if (!raw || !/\d/.test(raw)) return [];
+  const version = withUpdate(raw, c.update);
+  const hits = [];
+  for (const it of idx.get(c.product) ?? []) {
+    if (c.part !== "*" && c.part !== it.part) continue;
+    if (c.vendor !== "*" && c.vendor !== "-" && it.vendor !== "*" && c.vendor !== it.vendor) continue;
+    const e = it.entries.find((x) => entryMatches(version, x));
+    if (e !== void 0) hits.push({ cve: it.cve, vendor: it.vendor, product: it.product, part: it.part, range: e, version });
+  }
+  return hits;
+}
+function matchComponents(idx, comps) {
+  const out2 = /* @__PURE__ */ new Map();
+  for (const comp of comps) {
+    const done = /* @__PURE__ */ new Set();
+    for (const cpe of comp.cpes) {
+      for (const h of matchCpe(idx, cpe, comp.version)) {
+        if (done.has(h.cve)) continue;
+        done.add(h.cve);
+        const rows = out2.get(h.cve) ?? [];
+        rows.push({ name: comp.name, version: comp.version, matched: h.version, cpe, vendor: h.vendor, product: h.product, range: h.range });
+        out2.set(h.cve, rows);
+      }
+    }
+  }
+  return out2;
+}
+
 // action/src/main.ts
 var SUPABASE_URL = "https://jkinmuggshmnsuwahnfj.supabase.co";
 var KEY = "sb_publishable_faDcjO2FIcTmppNzVylyAA_JWMWEQ8m";
+var CPE_URL = "https://sbomsignal.com/exploited/cpe.json";
 var env = (k) => (process.env[k] ?? "").trim();
 var onGitHub = env("GITHUB_ACTIONS") === "true";
 var onAzure = env("TF_BUILD") !== "";
@@ -611,6 +783,18 @@ async function exploitedCatalog() {
   if (!r.ok) throw new Error(`exploited list: HTTP ${r.status}`);
   return r.json();
 }
+async function cpeData() {
+  try {
+    const r = await fetch(env("CPE_DATA_URL") || CPE_URL, { signal: AbortSignal.timeout(3e4) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const d = await r.json();
+    if (d?.format !== 1 || typeof d.cves !== "object") throw new Error("unexpected content");
+    return d;
+  } catch (e) {
+    console.log(`CPE data not loaded: ${e.message}`);
+    return null;
+  }
+}
 async function vuln(id) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const r = await fetch(`https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`).catch(() => null);
@@ -632,11 +816,13 @@ function badgeMarkdown(e = env) {
 async function main() {
   const path = env("SBOM_PATH");
   const failOn = env("FAIL_ON_EXPLOITED") === "true";
+  const failOnCpe = env("FAIL_ON_CPE_MATCH") === "true";
   for (const f of [env("SUMMARY_PATH"), env("DOTENV_PATH")]) if (f) writeFileSync(f, "");
-  const parsed = parseSbom(JSON.parse(readFileSync(path, "utf8")), { distro: true });
+  const parsed = parseSbom(JSON.parse(readFileSync(path, "utf8")), { distro: true, cpe: true });
   const comps = parsed.components;
-  console.log(`SBOM ${path}: ${parsed.format}, ${comps.length} components checked, ${Object.values(parsed.skipped).reduce((a, b) => a + b, 0)} skipped`);
-  const [catalog, refs] = await Promise.all([exploitedCatalog(), queryBatch(comps.map((c) => c.purl))]);
+  const cpeComps = parsed.cpeComponents ?? [];
+  console.log(`SBOM ${path}: ${parsed.format}, ${comps.length} components checked, ${cpeComps.length} by CPE, ${Object.values(parsed.skipped).reduce((a, b) => a + b, 0)} skipped`);
+  const [catalog, refs, cpe] = await Promise.all([exploitedCatalog(), queryBatch(comps.map((c) => c.purl)), cpeComps.length ? cpeData() : null]);
   const exploited = new Map(catalog.map((e) => [e.cve, e]));
   const ids = [...new Set([...refs.values()].flat().map((r) => r.id))].filter((id) => !idCve(id) || exploited.has(idCve(id)));
   const details = /* @__PURE__ */ new Map();
@@ -663,17 +849,25 @@ async function main() {
     }
   }
   const n = hits.size;
+  const cpeHits = cpe ? matchComponents(indexCpeData(cpe, (c) => exploited.has(c) && !hits.has(c)), cpeComps) : /* @__PURE__ */ new Map();
+  const m = cpeHits.size;
   out("exploited-count", String(n));
   out("exploited-cves", [...hits.keys()].join(","));
+  out("cpe-match-count", String(m));
+  out("cpe-match-cves", [...cpeHits.keys()].join(","));
   summary(`## SBOM Signal: actively exploited vulnerabilities
 `);
-  summary(`Checked **${comps.length}** components of \`${path}\` against the CISA KEV and ENISA EUVD lists of actively exploited vulnerabilities (matched through OSV.dev).
+  summary(`Checked **${comps.length}** components of \`${path}\` against the CISA KEV and ENISA EUVD lists of actively exploited vulnerabilities (matched through OSV.dev)${cpe && cpeComps.length ? `, and **${cpeComps.length}** components that have only a CPE identifier against the NVD data of the same vulnerabilities` : ""}.
 `);
-  if (!comps.length) {
+  if (!comps.length && !cpeComps.length) {
     summary(`**Nothing was checked:** the SBOM has no components with a package URL and an exact version from the ecosystems this check covers. If the SBOM was generated, check that ${onGitHub ? "the `path` input" : "the scan path"} points at your project and its lock files.
 `);
     issue("warning", "No checkable components in the SBOM.");
-  } else if (!n) summary(`No component is on those lists today. A clean result is normal; the lists change every few days.
+  } else if (!n && !m && cpeComps.length && !cpe) summary(`No component checked by package URL is on those lists today.
+`);
+  else if (!n && !m) summary(`No component is on those lists today. A clean result is normal; the lists change every few days.
+`);
+  else if (!n) summary(`No component is on those lists by package URL today; see the possible matches by CPE below.
 `);
   for (const [cve, h] of hits) {
     const src = h.ex.sources.map((s) => s === "cisa_kev" ? "CISA KEV" : s === "enisa_euvd" ? "ENISA EUVD" : s).join(", ");
@@ -685,12 +879,29 @@ Listed as actively exploited by ${src} since ${h.ex.since}.${h.summary ? ` ${h.s
 ${[...h.rows.values()].map((r) => `| ${r.name} | ${r.version} | ${r.fix.size ? [...r.fix].join(", ") : "no fixed version listed"} |`).join("\n")}
 `);
   }
+  if (cpeComps.length && !cpe) {
+    summary(`**Components with only a CPE identifier were not checked:** the CPE data (${CPE_URL}) could not be loaded. Run the check again later.
+`);
+    issue("warning", `${cpeComps.length} components with only a CPE identifier were not checked: the CPE data could not be loaded.`);
+  }
+  if (m) {
+    summary(`## Possible matches by CPE (check whether your build patched these)
+
+${m} actively exploited vulnerabilit${m === 1 ? "y names" : "ies name"} the product and version of a component by its CPE identifier in the NVD data. CPE matching is approximate: a build often carries the fix as a backported patch without a new version number, and CPE names can be ambiguous. Check each one against your build before you treat it as affected.
+
+| CVE | Component | Version | Matched NVD range |
+|---|---|---|---|
+${[...cpeHits].flatMap(([cve, rows]) => rows.map((r) => `| [${cve}](${nvdUrl(cve)})${exploited.get(cve)?.name ? ` ${exploited.get(cve).name}` : ""} | ${r.name} | ${r.matched} | ${r.vendor}:${r.product} ${rangeText(r.range) === "*" ? "all versions" : rangeText(r.range)} |`)).join("\n")}
+`);
+  }
   if (n) summary(`Under the EU Cyber Resilience Act (Article 14), an actively exploited vulnerability in a product on the EU market starts a 24-hour early warning duty once you become aware of it. [SBOM Signal](https://sbomsignal.com) can watch every release you still support and draft the reports.
 `);
   const skipped = Object.values(parsed.skipped).reduce((a, b) => a + b, 0);
-  if (skipped) summary(`${skipped} components were not checked: no exact version, or an ecosystem this check does not cover yet (it covers npm, PyPI, Maven, Go, Cargo, NuGet, RubyGems and Composer, and Debian, Red Hat, SUSE, Rocky Linux and AlmaLinux packages).
+  if (skipped) summary(`${skipped} components were not checked: no exact version, or an ecosystem this check does not cover yet (it covers npm, PyPI, Maven, Go, Cargo, NuGet, RubyGems and Composer, Debian, Red Hat, SUSE, Rocky Linux and AlmaLinux packages, and components with a CPE identifier).
 `);
-  summary(`<sub>${known.size} known vulnerabilities in these components in total; this check reports only the actively exploited ones.</sub>
+  if (comps.length) summary(`<sub>${known.size} known vulnerabilities in these components in total; this check reports only the actively exploited ones.</sub>
+`);
+  if (cpe && cpeComps.length) summary(`<sub>CPE data: [NVD](https://nvd.nist.gov). ${NVD_NOTICE}</sub>
 `);
   if (distros.size) summary(`<sub>Distribution data: ${distroSources(distros)} via [OSV.dev](${OSV_DATA_URL}). A distribution advisory can list every CVE fixed by the same update, also for packages that do not contain the affected code: open the advisory before you report.</sub>
 `);
@@ -705,8 +916,14 @@ ${badge}
 </details>`);
   if (onAzure && env("SUMMARY_PATH")) console.log(`##vso[task.uploadsummary]${resolve(env("SUMMARY_PATH"))}`);
   console.log(n ? `${n} actively exploited: ${[...hits.keys()].join(", ")}` : "No actively exploited vulnerabilities found.");
+  if (m) console.log(`${m} possible matches by CPE (check whether your build patched these): ${[...cpeHits.keys()].join(", ")}`);
+  if (m) issue("warning", `${m} possible matches by CPE with actively exploited vulnerabilities: ${[...cpeHits.keys()].join(", ")}. Check whether your build already patched them.`);
   if (n && failOn) {
     issue("error", "Actively exploited vulnerabilities found (fail-on-exploited is true).");
+    process.exit(1);
+  }
+  if (m && failOnCpe) {
+    issue("error", "Possible matches by CPE found (fail-on-cpe-match is true).");
     process.exit(1);
   }
 }
