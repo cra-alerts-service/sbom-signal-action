@@ -69,11 +69,11 @@ See it at work in the [example repository](https://github.com/cra-alerts-service
 
 ## What is checked
 
-Components with an exact version from npm, PyPI, Maven (and Gradle), Go, Cargo, NuGet, RubyGems and Composer. Vulnerabilities are looked up in [OSV.dev](https://osv.dev) and matched against the KEV and EUVD lists, which [SBOM Signal](https://sbomsignal.com) refreshes every 4 hours. C and C++ code without package metadata is not covered.
+Components with an exact version from npm, PyPI, Maven (and Gradle), Go, Cargo, NuGet, RubyGems and Composer, and Debian, Red Hat, SUSE, Rocky Linux and AlmaLinux packages (deb and rpm package URLs with the distribution release, as Syft writes them for a container image; Ubuntu, Alpine and Wolfi packages are not covered yet). Vulnerabilities are looked up in [OSV.dev](https://osv.dev) and matched against the KEV and EUVD lists, which [SBOM Signal](https://sbomsignal.com) refreshes every 4 hours. C and C++ code without package metadata is not covered.
 
 ## Data
 
-Without `upload-key`, the SBOM never leaves the runner. Only package names and versions (as package URLs) are sent to OSV.dev, and the exploited list is downloaded from SBOM Signal. With `upload-key`, the SBOM is also sent to SBOM Signal, as described in its [privacy notice](https://sbomsignal.com/privacy/).
+Without `upload-key`, the SBOM never leaves the runner. Only package names and versions (as package URLs, or with the distribution release for Linux packages) are sent to OSV.dev, and the exploited list is downloaded from SBOM Signal. With `upload-key`, the SBOM is also sent to SBOM Signal, as described in its [privacy notice](https://sbomsignal.com/privacy/).
 
 ## Checking every release you still support
 
